@@ -43,6 +43,9 @@ type msgData struct {
 	Count    int           `json:"count"`
 	List     []interface{} `json:"list"`
 	Time     int64         `json:"time"`
+	MsgId    uint          `json:"msg_id"`
+	Success  bool          `json:"success"`
+	Message  string        `json:"message"`
 }
 
 // client & serve 的消息体
@@ -89,6 +92,7 @@ const msgTypeOffline = 2       // 离线
 const msgTypeSend = 3          // 消息发送
 const msgTypeGetOnlineUser = 4 // 获取用户列表
 const msgTypePrivateChat = 5   // 私聊
+const msgTypeWithdraw = 6      // 撤回消息
 
 const roomCount = 6 // 房间总数
 
@@ -262,8 +266,15 @@ func write(done <-chan struct{}) {
 		case cl := <-sMsg:
 			serveMsgStr, _ := json.Marshal(cl)
 			switch cl.Status {
-			case msgTypeOnline, msgTypeSend:
+			case msgTypeOnline:
 				notify(cl.Conn, string(serveMsgStr))
+			case msgTypeSend:
+				// 向其他用户发送消息
+				notify(cl.Conn, string(serveMsgStr))
+				// 向发送者本人发送消息
+				chNotify <- 1
+				cl.Conn.WriteMessage(websocket.TextMessage, serveMsgStr)
+				<-chNotify
 			case msgTypeGetOnlineUser:
 				chNotify <- 1
 				cl.Conn.WriteMessage(websocket.TextMessage, serveMsgStr)
@@ -273,6 +284,22 @@ func write(done <-chan struct{}) {
 				toC := findToUserCoonClient()
 				if toC != nil {
 					toC.(wsClients).Conn.WriteMessage(websocket.TextMessage, serveMsgStr)
+				}
+				// 也向发送者本人发送私聊消息
+				cl.Conn.WriteMessage(websocket.TextMessage, serveMsgStr)
+				<-chNotify
+			case msgTypeWithdraw:
+				chNotify <- 1
+				// 读取clientMsg需要加锁
+				clientMsgLock.Lock()
+				roomId := clientMsg.Data.RoomId
+				clientMsgLock.Unlock()
+
+				roomIdInt, _ := strconv.Atoi(roomId)
+				assignRoom := rooms[roomIdInt]
+				// 向房间内所有用户发送撤回消息（包括发送者自己）
+				for _, con := range assignRoom {
+					con.(wsClients).Conn.WriteMessage(websocket.TextMessage, serveMsgStr)
 				}
 				<-chNotify
 			}
@@ -427,6 +454,7 @@ func formatServeMsgStr(status int, conn *websocket.Conn) ([]byte, msg) {
 	content := clientMsg.Data.Content
 	toUidStr := clientMsg.Data.ToUid
 	imageUrl := clientMsg.Data.ImageUrl
+	msgId := clientMsg.Data.MsgId
 	clientMsgLock.Unlock()
 
 	roomIdInt, _ := strconv.Atoi(roomId)
@@ -456,22 +484,31 @@ func formatServeMsgStr(status int, conn *websocket.Conn) ([]byte, msg) {
 
 		if imageUrl != "" {
 			// 存在图片
-			models.SaveContent(map[string]interface{}{
+			savedMsg := models.SaveContent(map[string]interface{}{
 				"user_id":    intUid,
 				"to_user_id": toUid,
 				"content":    data.Content,
 				"room_id":    data.RoomId,
 				"image_url":  imageUrl,
 			})
+			data.MsgId = savedMsg.ID
 		} else {
-			models.SaveContent(map[string]interface{}{
+			savedMsg := models.SaveContent(map[string]interface{}{
 				"user_id":    intUid,
 				"to_user_id": toUid,
 				"content":    data.Content,
 				"room_id":    data.RoomId,
 			})
+			data.MsgId = savedMsg.ID
 		}
+	}
 
+	if status == msgTypeWithdraw {
+		intUid, _ := strconv.Atoi(uid)
+		success, message := models.WithdrawMessage(msgId, intUid)
+		data.Success = success
+		data.Message = message
+		data.MsgId = msgId
 	}
 
 	if status == msgTypeGetOnlineUser {

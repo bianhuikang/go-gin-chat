@@ -106,10 +106,14 @@ function WebSocketConnect(userInfo,toUserInfo = null) {
 						'</span></li>');
 					break;
 				case 3:
-					if ( received_msg.data.uid != userInfo.uid && !isPrivateChat())
+					if ( received_msg.data.uid == userInfo.uid )
+					{
+						sends_message(userInfo.username, userInfo.avatar_id, received_msg.data.content, received_msg.data.msg_id);
+					}
+					else if ( !isPrivateChat() )
 					{
 						chat_info.html(chat_info.html() +
-							'<li class="left"><img src="/static/images/user/' +
+							'<li class="left" data-msg-id="' + received_msg.data.msg_id + '"><img src="/static/images/user/' +
 							received_msg.data.avatar_id +
 							'.png" alt=""><b>' +
 							received_msg.data.username +
@@ -161,6 +165,25 @@ function WebSocketConnect(userInfo,toUserInfo = null) {
 					{
 						layer.msg(received_msg.data.username+'：'+ received_msg.data.content);
 					}
+					else if ( received_msg.data.uid == userInfo.uid )
+					{
+						sends_message(userInfo.username, userInfo.avatar_id, received_msg.data.content, received_msg.data.msg_id);
+					}
+					break;
+				case 6:
+					// 撤回消息
+					if (received_msg.data.success)
+					{
+						let msgLi = $('.main .chat_info li[data-msg-id="' + received_msg.data.msg_id + '"]');
+						if (msgLi.length > 0)
+						{
+							msgLi.html('<div style="color: #999; font-style: italic;">消息已撤回</div>');
+						}
+					}
+					else
+					{
+						layer.msg(received_msg.data.message);
+					}
 					break;
 				default:
 			}
@@ -207,6 +230,45 @@ function WebSocketConnect(userInfo,toUserInfo = null) {
 	}
 }
 
+	function sends_message (userName, userPortrait, message, msgId) {
+		if(message!='') {
+			let myDate = new Date();
+			let time = myDate.toLocaleDateString() + myDate.toLocaleTimeString()
+			let createdAt = new Date().toISOString();
+			let liHtml = '<li class="right" data-msg-id="' + msgId + '" data-created-at="' + createdAt + '"><img src="/static/images/user/' + userPortrait + '.png" alt=""><b>' + userName + '</b><i>'+ time +'</i><span class="withdraw-btn" style="cursor: pointer; color: #888; font-size: 12px; margin-left: 10px;">撤回</span><div class="">' + message  +'</div></li>';
+			$('.main .chat_info').html($('.main .chat_info').html() + liHtml);
+		}
+	}
+
+	function canWithdraw(createdAtStr) {
+		if (!createdAtStr) return false;
+		
+		// 尝试多种时间格式解析
+		let createdAt;
+		if (typeof createdAtStr === 'string' && createdAtStr.includes(' ')) {
+			// 处理 "2024-01-01 12:00:00" 格式
+			createdAt = new Date(createdAtStr.replace(' ', 'T'));
+		} else {
+			createdAt = new Date(createdAtStr);
+		}
+		
+		let now = new Date();
+		let diffMinutes = (now - createdAt) / (1000 * 60);
+		return diffMinutes <= 2;
+	}
+
+	function updateWithdrawButtons() {
+		$('.main .chat_info li.right .withdraw-btn').each(function() {
+			let li = $(this).closest('li');
+			let createdAt = li.data('created-at');
+			if (!canWithdraw(createdAt)) {
+				$(this).hide();
+			} else {
+				$(this).show();
+			}
+		});
+	}
+
 $(document).ready(function(){
 // ------------------------选择聊天室页面-----------------------------------------------
 
@@ -215,6 +277,35 @@ $(document).ready(function(){
 		console.log("beforeunload close");
 		ws.close();
 	});
+
+	// 撤回按钮点击事件
+	$(document).on('click', '.withdraw-btn', function() {
+		let li = $(this).closest('li');
+		let msgId = li.data('msg-id');
+		let createdAt = li.data('created-at');
+
+		if (!canWithdraw(createdAt)) {
+			layer.msg('消息已超过2分钟，无法撤回');
+			return;
+		}
+
+		let send_data = JSON.stringify({
+			"status": 6,
+			"data": {
+				"uid": $('.room').attr('data-uid').toString(),
+				"username": $('.room').attr('data-username'),
+				"avatar_id": $('.room').attr('data-avatar_id'),
+				"room_id": $('.room').attr('data-room_id'),
+				"msg_id": msgId
+			}
+		})
+		ws.send(send_data);
+	});
+
+	// 定期更新撤回按钮状态
+	setInterval(updateWithdrawButtons, 1000);
+	// 初始化时更新一次
+	updateWithdrawButtons();
 	// 用户信息提交
 
 	$('#userinfo_sub').click(function(event) {
@@ -332,7 +423,7 @@ $(document).ready(function(){
 				status = 5
 			}
 
-			sends_message($('.room').attr('data-username'), $('.room').attr('data-avatar_id'), str); // sends_message(昵称,头像id,聊天内容);
+			// sends_message 将在收到服务器响应后调用，以便获取 msg_id
 
 			let send_data = JSON.stringify({
 				"status": status,
@@ -387,7 +478,7 @@ $(document).ready(function(){
 			}
 
 
-			sends_message($('.room').attr('data-username'), $('.room').attr('data-avatar_id'), str); // sends_message(昵称,头像id,聊天内容);
+			// sends_message 将在收到服务器响应后调用，以便获取 msg_id
 
 			let send_data = JSON.stringify({
 				"status": status,
@@ -492,14 +583,6 @@ $(document).ready(function(){
 	$('.imgFileico').click(function(event) {
 		$('.imgFileBtn').click();
 	});
-	function sends_message (userName, userPortrait, message) {
-		if(message!='') {
-
-			let myDate = new Date();
-			let time = myDate.toLocaleDateString() + myDate.toLocaleTimeString()
-			$('.main .chat_info').html($('.main .chat_info').html() + '<li class="right"><img src="/static/images/user/' + userPortrait + '.png" alt=""><b>' + userName + '</b><i>'+ time +'</i><div class="">' + message  +'</div></li>');
-		}
-	}
 	$('.text input').keypress(function(e) {
 		if (e.which == 13){
 			$('#subxx').click();
