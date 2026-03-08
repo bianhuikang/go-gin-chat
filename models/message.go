@@ -9,14 +9,15 @@ import (
 
 type Message struct {
 	gorm.Model
-	ID        uint
-	UserId    int
-	ToUserId  int
-	RoomId    int
-	Content   string
-	ImageUrl  string
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID         uint
+	UserId     int
+	ToUserId   int
+	RoomId     int
+	Content    string
+	ImageUrl   string
+	IsRecalled int       // 0: 未撤回, 1: 已撤回
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 func SaveContent(value interface{}) Message {
@@ -59,6 +60,33 @@ func GetLimitMsg(roomId string,offset int) []map[string]interface{} {
 	}
 
 	return results
+}
+
+func RecallMessage(msgId string, userId int) error {
+	var msg Message
+	result := ChatDB.First(&msg, msgId)
+	if result.Error != nil {
+		return result.Error
+	}
+
+	if msg.UserId != userId {
+		return nil
+	}
+
+	timeDiff := time.Since(msg.CreatedAt)
+	if timeDiff > 2*time.Minute {
+		return nil
+	}
+
+	msg.IsRecalled = 1
+	ChatDB.Save(&msg)
+	return nil
+}
+
+func GetMessageById(msgId string) (Message, error) {
+	var msg Message
+	result := ChatDB.First(&msg, msgId)
+	return msg, result.Error
 }
 
 func GetLimitPrivateMsg(uid, toUId string,offset int) []map[string]interface{} {

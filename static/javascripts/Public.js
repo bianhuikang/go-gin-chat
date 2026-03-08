@@ -106,20 +106,44 @@ function WebSocketConnect(userInfo,toUserInfo = null) {
 						'</span></li>');
 					break;
 				case 3:
-					if ( received_msg.data.uid != userInfo.uid && !isPrivateChat())
-					{
-						chat_info.html(chat_info.html() +
-							'<li class="left"><img src="/static/images/user/' +
-							received_msg.data.avatar_id +
-							'.png" alt=""><b>' +
-							received_msg.data.username +
-							'</b><i>' +
-							time +
-							'</i><div class="aaa">' +
-							received_msg.data.content +
-							'</div></li>');
+				if ( received_msg.data.uid != userInfo.uid && !isPrivateChat())
+				{
+					chat_info.html(chat_info.html() +
+						'<li class="left" data-msg-id="' + received_msg.data.msg_id + '"><img src="/static/images/user/' +
+						received_msg.data.avatar_id +
+						'.png" alt=""><b>' +
+						received_msg.data.username +
+						'</b><i>' +
+						time +
+						'</i><div class="aaa">' +
+						received_msg.data.content +
+						'</div></li>');
+				} else if (received_msg.data.uid == userInfo.uid && !isPrivateChat()) {
+					// 查找对应的临时消息并更新为真实ID
+					let found = false;
+					for (let tempId in tempMsgIdMap) {
+						let tempMsg = tempMsgIdMap[tempId];
+						// 通过时间匹配找到对应的临时消息
+						if (tempMsg.element.find('i').text() === time) {
+							tempMsg.element.attr('data-msg-id', received_msg.data.msg_id);
+							tempMsg.element.removeAttr('data-pending');
+							delete tempMsgIdMap[tempId];
+							found = true;
+							break;
+						}
 					}
-					break;
+					// 如果没找到（可能是历史遗留消息），更新最后一个
+					if (!found) {
+						chat_info.find('li.right[data-pending="true"]').last().attr('data-msg-id', received_msg.data.msg_id).removeAttr('data-pending');
+					}
+				}
+				break;
+			case 6:
+				// 撤回消息
+				if (!isPrivateChat()) {
+					$('li[data-msg-id="' + received_msg.data.msg_id + '"]').find('div').html('<span style="color:#999;font-style:italic;">消息已撤回</span>');
+				}
+				break;
 				case -1:
 					ws.close() // 主动close掉
 					isServeClose = 1
@@ -492,14 +516,80 @@ $(document).ready(function(){
 	$('.imgFileico').click(function(event) {
 		$('.imgFileBtn').click();
 	});
+	// 生成临时消息ID
+	function generateTempMsgId() {
+		return 'temp_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+	}
+
+	// 临时消息ID到真实消息ID的映射
+	let tempMsgIdMap = {};
+
 	function sends_message (userName, userPortrait, message) {
 		if(message!='') {
 
-			let myDate = new Date();
-			let time = myDate.toLocaleDateString() + myDate.toLocaleTimeString()
-			$('.main .chat_info').html($('.main .chat_info').html() + '<li class="right"><img src="/static/images/user/' + userPortrait + '.png" alt=""><b>' + userName + '</b><i>'+ time +'</i><div class="">' + message  +'</div></li>');
+			let time = _time();
+			let tempMsgId = generateTempMsgId();
+
+			$('.main .chat_info').html($('.main .chat_info').html() + '<li class="right" data-msg-id="' + tempMsgId + '" data-pending="true"><img src="/static/images/user/' + userPortrait + '.png" alt=""><b>' + userName + '</b><i>'+ time +'</i><div class="">' + message  +'</div></li>');
+			
+			// 存储临时ID，等待服务器返回真实ID
+			tempMsgIdMap[tempMsgId] = {
+				time: time,
+				element: $('.main .chat_info li.right[data-msg-id="' + tempMsgId + '"]')
+			};
 		}
 	}
+
+	// 撤回消息
+	function recallMessage(msgId) {
+		if (!msgId) return;
+
+		let send_data = JSON.stringify({
+			"status": 6,
+			"data": {
+				"uid": $('.room').attr('data-uid').toString(),
+				"username": $('.room').attr('data-username'),
+				"avatar_id": $('.room').attr('data-avatar_id'),
+				"room_id": $('.room').attr('data-room_id'),
+				"msg_id": msgId.toString(),
+			}
+		})
+		ws.send(send_data);
+	}
+
+	// 右键菜单撤回
+	$(document).on('contextmenu', '.chat_info li.right', function(e) {
+		e.preventDefault();
+		let msgId = $(this).attr('data-msg-id');
+		let msgTime = $(this).find('i').text();
+		let isPending = $(this).attr('data-pending') === 'true';
+		
+		if (isPending) {
+			layer.msg('消息正在发送中，请稍后再试');
+			return;
+		}
+
+		if (!msgId) {
+			layer.msg('该消息无法撤回');
+			return;
+		}
+
+		let msgDate = new Date(msgTime);
+		let now = new Date();
+		let diffMinutes = (now - msgDate) / 1000 / 60;
+
+		if (diffMinutes > 2) {
+			layer.msg('消息发送超过2分钟，无法撤回');
+			return;
+		}
+
+		layer.confirm('确定要撤回这条消息吗？', {
+			btn: ['确定', '取消']
+		}, function(index){
+			recallMessage(msgId);
+			layer.close(index);
+		});
+	});
 	$('.text input').keypress(function(e) {
 		if (e.which == 13){
 			$('#subxx').click();

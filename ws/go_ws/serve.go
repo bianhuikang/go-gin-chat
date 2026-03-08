@@ -33,16 +33,18 @@ type wsClients struct {
 }
 
 type msgData struct {
-	Uid      string        `json:"uid"`
-	Username string        `json:"username"`
-	AvatarId string        `json:"avatar_id"`
-	ToUid    string        `json:"to_uid"`
-	Content  string        `json:"content"`
-	ImageUrl string        `json:"image_url"`
-	RoomId   string        `json:"room_id"`
-	Count    int           `json:"count"`
-	List     []interface{} `json:"list"`
-	Time     int64         `json:"time"`
+	Uid        string        `json:"uid"`
+	Username   string        `json:"username"`
+	AvatarId   string        `json:"avatar_id"`
+	ToUid      string        `json:"to_uid"`
+	Content    string        `json:"content"`
+	ImageUrl   string        `json:"image_url"`
+	RoomId     string        `json:"room_id"`
+	Count      int           `json:"count"`
+	List       []interface{} `json:"list"`
+	Time       int64         `json:"time"`
+	MsgId      string        `json:"msg_id"`
+	IsRecalled int           `json:"is_recalled"`
 }
 
 // client & serve 的消息体
@@ -89,6 +91,7 @@ const msgTypeOffline = 2       // 离线
 const msgTypeSend = 3          // 消息发送
 const msgTypeGetOnlineUser = 4 // 获取用户列表
 const msgTypePrivateChat = 5   // 私聊
+const msgTypeRecall = 6        // 撤回消息
 
 const roomCount = 6 // 房间总数
 
@@ -269,13 +272,15 @@ func write(done <-chan struct{}) {
 				cl.Conn.WriteMessage(websocket.TextMessage, serveMsgStr)
 				<-chNotify
 			case msgTypePrivateChat:
-				chNotify <- 1
-				toC := findToUserCoonClient()
-				if toC != nil {
-					toC.(wsClients).Conn.WriteMessage(websocket.TextMessage, serveMsgStr)
-				}
-				<-chNotify
+			chNotify <- 1
+			toC := findToUserCoonClient()
+			if toC != nil {
+				toC.(wsClients).Conn.WriteMessage(websocket.TextMessage, serveMsgStr)
 			}
+			<-chNotify
+		case msgTypeRecall:
+			handleRecallMessage(cl)
+		}
 		case o := <-offline:
 			disconnect(o)
 		}
@@ -440,6 +445,8 @@ func formatServeMsgStr(status int, conn *websocket.Conn) ([]byte, msg) {
 		Time:     time.Now().UnixNano() / 1e6, // 13位  10位 => now.Unix()
 	}
 
+	var savedMsg models.Message
+
 	if status == msgTypeSend || status == msgTypePrivateChat {
 		data.AvatarId = avatarId
 
@@ -456,7 +463,7 @@ func formatServeMsgStr(status int, conn *websocket.Conn) ([]byte, msg) {
 
 		if imageUrl != "" {
 			// 存在图片
-			models.SaveContent(map[string]interface{}{
+			savedMsg = models.SaveContent(map[string]interface{}{
 				"user_id":    intUid,
 				"to_user_id": toUid,
 				"content":    data.Content,
@@ -464,7 +471,7 @@ func formatServeMsgStr(status int, conn *websocket.Conn) ([]byte, msg) {
 				"image_url":  imageUrl,
 			})
 		} else {
-			models.SaveContent(map[string]interface{}{
+			savedMsg = models.SaveContent(map[string]interface{}{
 				"user_id":    intUid,
 				"to_user_id": toUid,
 				"content":    data.Content,
@@ -472,6 +479,7 @@ func formatServeMsgStr(status int, conn *websocket.Conn) ([]byte, msg) {
 			})
 		}
 
+		data.MsgId = strconv.Itoa(int(savedMsg.ID))
 	}
 
 	if status == msgTypeGetOnlineUser {
@@ -498,6 +506,57 @@ func getRoomId() (string, int) {
 
 	roomIdInt, _ := strconv.Atoi(roomId)
 	return roomId, roomIdInt
+}
+
+func handleRecallMessage(cl msg) {
+	msgId := cl.Data.MsgId
+	uid := cl.Data.Uid
+	uidInt, _ := strconv.Atoi(uid)
+
+	message, err := models.GetMessageById(msgId)
+	if err != nil {
+		log.Println("GetMessageById error:", err)
+		return
+	}
+
+	if message.UserId != uidInt {
+		return
+	}
+
+	timeDiff := time.Since(message.CreatedAt)
+	if timeDiff > 2*time.Minute {
+		return
+	}
+
+	err = models.RecallMessage(msgId, uidInt)
+	if err != nil {
+		log.Println("RecallMessage error:", err)
+		return
+	}
+
+	data := msgData{
+		Username:   cl.Data.Username,
+		Uid:        uid,
+		RoomId:     cl.Data.RoomId,
+		MsgId:      msgId,
+		IsRecalled: 1,
+		Time:       time.Now().UnixNano() / 1e6,
+	}
+
+	jsonStrServeMsg := msg{
+		Status: msgTypeRecall,
+		Data:   data,
+		Conn:   cl.Conn,
+	}
+	serveMsgStr, _ := json.Marshal(jsonStrServeMsg)
+
+	chNotify <- 1
+	roomIdInt, _ := strconv.Atoi(cl.Data.RoomId)
+	assignRoom := rooms[roomIdInt]
+	for _, con := range assignRoom {
+		con.(wsClients).Conn.WriteMessage(websocket.TextMessage, serveMsgStr)
+	}
+	<-chNotify
 }
 
 // =======================对外方法=====================================
