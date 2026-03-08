@@ -85,3 +85,27 @@ func GetLimitPrivateMsg(uid, toUId string,offset int) []map[string]interface{} {
 
 	return results
 }
+
+func GetMessageById(id uint) (Message, error) {
+	var msg Message
+	err := ChatDB.First(&msg, id).Error
+	return msg, err
+}
+
+func WithdrawMessage(msgId uint, userId int) (bool, string) {
+	msg, err := GetMessageById(msgId)
+	if err != nil {
+		return false, "消息不存在"
+	}
+
+	if msg.UserId != userId {
+		return false, "只能撤回自己的消息"
+	}
+
+	if time.Since(msg.CreatedAt) > 2*time.Minute {
+		return false, "消息已超过2分钟，无法撤回"
+	}
+
+	ChatDB.Delete(&msg)
+	return true, "撤回成功"
+}
